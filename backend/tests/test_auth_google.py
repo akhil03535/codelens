@@ -202,7 +202,8 @@ def test_malformed_private_key_is_rejected_without_logging_key(monkeypatch, capl
         FirebaseAuthService()._ensure_initialized()
 
     assert error.value.status_code == 503
-    assert "private key is malformed" in caplog.text
+    assert "stage=pem_validation" in caplog.text
+    assert "not a complete PEM private key" in caplog.text
     assert "sensitive-malformed-key" not in caplog.text
 
 
@@ -294,18 +295,12 @@ def test_firebase_certificate_rejection_is_logged_without_exception_detail(monke
     import firebase_admin
 
     project_id = "test-project"
+    client_email = f"firebase-adminsdk@{project_id}.iam.gserviceaccount.com"
+    private_key = "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----"
     monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
     monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", project_id)
-    monkeypatch.setattr(
-        auth_routes.settings,
-        "FIREBASE_PRIVATE_KEY",
-        "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
-    )
-    monkeypatch.setattr(
-        auth_routes.settings,
-        "FIREBASE_CLIENT_EMAIL",
-        f"firebase-adminsdk@{project_id}.iam.gserviceaccount.com",
-    )
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PRIVATE_KEY", private_key)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_CLIENT_EMAIL", client_email)
     monkeypatch.setattr(
         firebase_admin,
         "get_app",
@@ -314,17 +309,20 @@ def test_firebase_certificate_rejection_is_logged_without_exception_detail(monke
     monkeypatch.setattr(
         credentials,
         "Certificate",
-        Mock(side_effect=ValueError("sensitive private key parse detail")),
+        Mock(side_effect=ValueError(f"failed to parse {private_key} {client_email} {project_id}")),
     )
 
     with pytest.raises(HTTPException) as error:
         FirebaseAuthService()._ensure_initialized()
 
     assert error.value.status_code == 503
-    assert "Firebase Admin credentials were rejected" in caplog.text
+    assert "stage=certificate" in caplog.text
     assert "ValueError" in caplog.text
-    assert "sensitive private key parse detail" not in caplog.text
+    assert "failed to parse" in caplog.text
+    assert "Traceback (most recent call last)" in caplog.text
     assert "private-data" not in caplog.text
+    assert client_email not in caplog.text
+    assert project_id not in caplog.text
 
 
 def test_firebase_admin_reuses_app_if_another_initializer_wins_race(monkeypatch):

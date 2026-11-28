@@ -1,6 +1,7 @@
 import logging
 import re
 import threading
+import traceback
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -38,6 +39,66 @@ def _normalize_private_key(value: str) -> str:
         raise ValueError("Firebase Admin private key is not a complete PEM private key")
 
     return normalized
+
+
+def _redact_firebase_secrets(text: str) -> str:
+    private_key = settings.FIREBASE_PRIVATE_KEY
+    sensitive_values = [
+        settings.FIREBASE_PROJECT_ID.strip(),
+        settings.FIREBASE_CLIENT_EMAIL.strip(),
+        private_key,
+        private_key.strip(),
+        private_key.replace("\n", r"\n"),
+        private_key.replace("\n", r"\\n"),
+        private_key.replace("\\n", "\n"),
+    ]
+    try:
+        normalized_private_key = _normalize_private_key(private_key)
+        sensitive_values.extend(
+            (
+                normalized_private_key,
+                normalized_private_key.replace("\n", r"\n"),
+                normalized_private_key.replace("\n", r"\\n"),
+            )
+        )
+    except ValueError:
+        pass
+
+    for value in sorted((value for value in sensitive_values if value), key=len, reverse=True):
+        text = text.replace(value, "[REDACTED]")
+
+    text = re.sub(
+        r"\b[^@\s]+@[a-z0-9][a-z0-9-]*\.iam\.gserviceaccount\.com\b",
+        "[REDACTED_SERVICE_ACCOUNT_EMAIL]",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(
+        r"-----BEGIN (?:RSA )?PRIVATE KEY-----.*?-----END (?:RSA )?PRIVATE KEY-----",
+        "[REDACTED_PRIVATE_KEY]",
+        text,
+        flags=re.DOTALL,
+    )
+    text = re.sub(
+        r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b",
+        "[REDACTED_TOKEN]",
+        text,
+    )
+    return text
+
+
+def _log_initialization_failure(stage: str, error: BaseException) -> None:
+    formatted_traceback = "".join(
+        traceback.format_exception(type(error), error, error.__traceback__)
+    )
+    logger.error(
+        "Firebase Admin initialization failed "
+        "(stage=%s, error_type=%s, error_message=%s)\n%s",
+        stage,
+        type(error).__name__,
+        _redact_firebase_secrets(str(error)),
+        _redact_firebase_secrets(formatted_traceback),
+    )
 
 
 class FirebaseAuthService:
@@ -91,8 +152,8 @@ class FirebaseAuthService:
 
         try:
             private_key = _normalize_private_key(settings.FIREBASE_PRIVATE_KEY)
-        except ValueError:
-            logger.error("Firebase Admin private key is malformed (format=invalid_pem)")
+        except ValueError as exc:
+            _log_initialization_failure("pem_validation", exc)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Google sign-in is not configured correctly",
@@ -117,10 +178,7 @@ class FirebaseAuthService:
                         try:
                             credential = credentials.Certificate(credential_info)
                         except (KeyError, TypeError, ValueError) as exc:
-                            logger.error(
-                                "Firebase Admin credentials were rejected (error_type=%s)",
-                                type(exc).__name__,
-                            )
+                            _log_initialization_failure("certificate", exc)
                             raise HTTPException(
                                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                                 detail="Google sign-in is not configured correctly",
@@ -144,10 +202,7 @@ class FirebaseAuthService:
         except HTTPException:
             raise
         except Exception as exc:
-            logger.error(
-                "Firebase Admin initialization failed (stage=app_setup, error_type=%s)",
-                type(exc).__name__,
-            )
+            _log_initialization_failure("app_setup", exc)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Google sign-in is not configured correctly",
