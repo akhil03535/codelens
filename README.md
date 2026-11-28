@@ -290,7 +290,7 @@ The login and signup pages support email/password and Firebase Google Sign-In. T
 
 ### Apply the database update
 
-Before deploying the new backend, run [002_google_auth_and_sessions.sql](./backend/migrations/002_google_auth_and_sessions.sql) once against the existing Supabase PostgreSQL database (for example, in the Supabase SQL Editor). It makes `hashed_password` nullable for Google-only accounts and adds Firebase profile fields plus refresh-session and rate-limit tables. The API's existing `create_all` startup only creates missing tables; it does not alter the existing `users` table.
+Before deploying the new backend, run [002_google_auth_and_sessions.sql](./backend/migrations/002_google_auth_and_sessions.sql) once against the existing Supabase PostgreSQL database (for example, in the Supabase SQL Editor). It makes `hashed_password` nullable for Google-only accounts and adds Firebase profile fields plus refresh-session and rate-limit tables. The migration expects `users.id` to be `VARCHAR(36)`, matching the current SQLAlchemy model; inspect the existing column type before applying if the database was created from the legacy `001_initial_schema.sql` (`UUID`). The API's existing `create_all` startup only creates missing tables; it does not alter the existing `users` table.
 
 ### Session behavior
 

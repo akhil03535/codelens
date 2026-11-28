@@ -16,6 +16,7 @@ from app.schemas.schemas import GoogleAuthRequest
 from fastapi import HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from firebase_admin import auth as firebase_auth
+from sqlalchemy.exc import OperationalError
 
 
 class ScalarResult:
@@ -36,10 +37,11 @@ class SessionResult:
 
 
 class FakeDatabase:
-    def __init__(self, results=()):
+    def __init__(self, results=(), commit_error=None):
         self.results = iter(results)
         self.added = None
         self.committed = False
+        self.commit_error = commit_error
 
     async def execute(self, statement):
         return next(self.results)
@@ -51,6 +53,8 @@ class FakeDatabase:
         pass
 
     async def commit(self):
+        if self.commit_error:
+            raise self.commit_error
         self.committed = True
 
     async def refresh(self, value):
@@ -105,6 +109,48 @@ def test_firebase_verifier_rejects_invalid_and_wrong_project_tokens(monkeypatch)
     with pytest.raises(HTTPException) as project_error:
         firebase_service.verify_token("wrong-project")
     assert project_error.value.status_code == 401
+
+
+def test_firebase_verifier_rejects_expired_id_tokens(monkeypatch):
+    monkeypatch.setattr(firebase_service, "_ensure_initialized", lambda: None)
+
+    def reject_expired_token(*args, **kwargs):
+        raise firebase_auth.ExpiredIdTokenError("expired", ValueError("expired"))
+
+    monkeypatch.setattr(firebase_auth, "verify_id_token", reject_expired_token)
+
+    with pytest.raises(HTTPException) as error:
+        firebase_service.verify_token("expired-firebase-token")
+
+    assert error.value.status_code == 401
+    assert "expired-firebase-token" not in error.value.detail
+
+
+def test_firebase_service_error_logs_do_not_include_token_or_exception_text(
+    monkeypatch,
+    caplog,
+):
+    from firebase_admin import exceptions as firebase_exceptions
+
+    monkeypatch.setattr(firebase_service, "_ensure_initialized", lambda: None)
+
+    def fail_verification(*args, **kwargs):
+        raise firebase_exceptions.FirebaseError(
+            "internal",
+            "sensitive-verifier-detail",
+        )
+
+    monkeypatch.setattr(firebase_auth, "verify_id_token", fail_verification)
+    token = "sensitive-firebase-token"
+
+    with pytest.raises(HTTPException) as error:
+        firebase_service.verify_token(token)
+
+    assert error.value.status_code == 503
+    assert "Firebase token verification failed" in caplog.text
+    assert "FirebaseError" in caplog.text
+    assert token not in caplog.text
+    assert "sensitive-verifier-detail" not in caplog.text
 
 
 def test_google_login_creates_user_without_trusting_browser_profile(monkeypatch):
@@ -254,6 +300,66 @@ def test_refresh_rotates_cookie_and_returns_session_bound_access_token(monkeypat
     assert response.headers["set-cookie"].startswith("codelens_refresh=")
     assert "httponly" in response.headers["set-cookie"].lower()
     assert db.committed
+
+
+def test_refresh_rejects_missing_session_record(monkeypatch):
+    monkeypatch.setattr(auth_routes, "_validate_origin", lambda request: None)
+    monkeypatch.setattr(auth_routes, "_enforce_rate_limit", AsyncMock())
+    request = type(
+        "Request",
+        (),
+        {"cookies": {auth_routes.REFRESH_COOKIE_NAME: "unknown-refresh-token"}},
+    )()
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            auth_routes.refresh_session(
+                request,
+                Response(),
+                FakeDatabase([SessionResult(None)]),
+            )
+        )
+
+    assert error.value.status_code == 401
+    assert error.value.detail == "Refresh session is invalid or expired"
+
+
+def test_refresh_commit_failure_does_not_issue_rotated_cookie(monkeypatch):
+    monkeypatch.setattr(auth_routes, "_validate_origin", lambda request: None)
+    monkeypatch.setattr(auth_routes, "_enforce_rate_limit", AsyncMock())
+    refresh_token = "old-refresh-token"
+    session = auth_routes.AuthRefreshSession(
+        id="session-id",
+        user_id="user-id",
+        token_hash=auth_routes._token_digest(refresh_token),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+    )
+    user = User(
+        id="user-id",
+        email="ada@example.com",
+        username="ada",
+        is_active=True,
+        created_at=datetime.now(timezone.utc),
+    )
+    db = FakeDatabase(
+        [
+            SessionResult((session, user)),
+            SessionResult(rowcount=1),
+        ],
+        commit_error=OperationalError("commit", {}, RuntimeError("database unavailable")),
+    )
+    request = type(
+        "Request",
+        (),
+        {"cookies": {auth_routes.REFRESH_COOKIE_NAME: refresh_token}},
+    )()
+    response = Response()
+
+    with pytest.raises(OperationalError):
+        asyncio.run(auth_routes.refresh_session(request, response, db))
+
+    assert "set-cookie" not in response.headers
+    assert not db.committed
 
 
 def test_logout_clears_refresh_cookie_and_commits_revocation(monkeypatch):

@@ -33,8 +33,8 @@ class Settings(BaseSettings):
     # DATABASES
     # ============================================================
     # Supabase PostgreSQL (primary production database)
-    DATABASE_URL: str = "postgresql+asyncpg://postgres:password@localhost:5432/codelens_prod"
-    DATABASE_URL_SYNC: str = "postgresql://postgres:password@localhost:5432/codelens_prod"
+    DATABASE_URL: str = ""
+    DATABASE_URL_SYNC: str = ""
     DATABASE_POOL_SIZE: int = 20
     DATABASE_MAX_OVERFLOW: int = 10
     DATABASE_POOL_TIMEOUT: int = 30
@@ -222,8 +222,8 @@ class Settings(BaseSettings):
 
         # Validate required settings in production
         if self.ENVIRONMENT == "production":
+            # Database availability is checked separately so liveness can still respond.
             required_vars = [
-                "DATABASE_URL",
                 "JWT_SECRET",
                 "STRIPE_SECRET_KEY",
             ]

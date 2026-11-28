@@ -53,8 +53,11 @@ class FirebaseAuthService:
                 )
         except HTTPException:
             raise
-        except Exception:
-            logger.exception("Firebase Admin initialization failed")
+        except Exception as exc:
+            logger.error(
+                "Firebase Admin initialization failed (error_type=%s)",
+                type(exc).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Google sign-in is not configured correctly",
@@ -77,16 +80,19 @@ class FirebaseAuthService:
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired Google credentials",
             )
+        except firebase_exceptions.FirebaseError as exc:
+            logger.error(
+                "Firebase token verification failed (error_type=%s)",
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google sign-in is temporarily unavailable",
+            )
         except (ValueError, TypeError):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired Google credentials",
-            )
-        except firebase_exceptions.FirebaseError:
-            logger.exception("Firebase token verification service failed")
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Google sign-in is temporarily unavailable",
             )
 
         if (
@@ -125,8 +131,8 @@ class FirebaseAuthService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Email already registered",
             )
-        except firebase_exceptions.FirebaseError:
-            logger.exception("Firebase user creation failed")
+        except firebase_exceptions.FirebaseError as exc:
+            logger.error("Firebase user creation failed (error_type=%s)", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Failed to create user",
@@ -149,8 +155,8 @@ class FirebaseAuthService:
             }
         except firebase_auth.UserNotFoundError:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        except firebase_exceptions.FirebaseError:
-            logger.exception("Firebase user lookup failed")
+        except firebase_exceptions.FirebaseError as exc:
+            logger.error("Firebase user lookup failed (error_type=%s)", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to retrieve user",
@@ -172,8 +178,8 @@ class FirebaseAuthService:
             }
         except firebase_auth.UserNotFoundError:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        except firebase_exceptions.FirebaseError:
-            logger.exception("Firebase user update failed")
+        except firebase_exceptions.FirebaseError as exc:
+            logger.error("Firebase user update failed (error_type=%s)", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Failed to update user",
@@ -188,8 +194,8 @@ class FirebaseAuthService:
             firebase_auth.delete_user(uid, app=self._app)
         except firebase_auth.UserNotFoundError:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-        except firebase_exceptions.FirebaseError:
-            logger.exception("Firebase user deletion failed")
+        except firebase_exceptions.FirebaseError as exc:
+            logger.error("Firebase user deletion failed (error_type=%s)", type(exc).__name__)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to delete user",
@@ -202,8 +208,11 @@ class FirebaseAuthService:
 
         try:
             firebase_auth.set_custom_user_claims(uid, claims, app=self._app)
-        except firebase_exceptions.FirebaseError:
-            logger.exception("Firebase custom claims update failed")
+        except firebase_exceptions.FirebaseError as exc:
+            logger.error(
+                "Firebase custom claims update failed (error_type=%s)",
+                type(exc).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to set user claims",
@@ -223,8 +232,11 @@ class FirebaseAuthService:
                 app=self._app,
             )
             return token.decode() if isinstance(token, bytes) else token
-        except firebase_exceptions.FirebaseError:
-            logger.exception("Firebase custom token creation failed")
+        except firebase_exceptions.FirebaseError as exc:
+            logger.error(
+                "Firebase custom token creation failed (error_type=%s)",
+                type(exc).__name__,
+            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to create token",

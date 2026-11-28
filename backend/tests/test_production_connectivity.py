@@ -98,3 +98,20 @@ def test_database_errors_return_safe_cors_enabled_service_unavailable(monkeypatc
     assert response.status_code == 503
     assert response.json() == {"detail": "Database service is temporarily unavailable"}
     assert response.headers["access-control-allow-origin"] == PRODUCTION_ORIGIN
+
+
+def test_refresh_database_errors_return_safe_cors_enabled_service_unavailable(monkeypatch):
+    async def fail_rate_limit(request, db, action):
+        raise OperationalError("rate-limit query", {}, RuntimeError("database unavailable"))
+
+    monkeypatch.setattr(auth_routes, "_enforce_rate_limit", fail_rate_limit)
+    with _client(monkeypatch) as client:
+        response = client.post(
+            "/api/v1/auth/refresh",
+            json={},
+            headers={"Origin": PRODUCTION_ORIGIN},
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Database service is temporarily unavailable"}
+    assert response.headers["access-control-allow-origin"] == PRODUCTION_ORIGIN

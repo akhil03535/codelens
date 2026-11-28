@@ -7,7 +7,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app import main
-from app.config.settings import settings
+from app.config.settings import Settings, settings
+from app.database import session as database_session
 from app.database.session import (
     DatabaseConfigurationError,
     database_failure_category,
@@ -49,6 +50,43 @@ def test_invalid_or_non_postgresql_urls_fail_without_echoing_url():
         assert "do-not-log" not in str(exc)
     else:
         raise AssertionError("non-PostgreSQL URL should be rejected")
+
+
+def test_missing_database_url_does_not_block_production_liveness():
+    configuration = Settings(
+        _env_file=None,
+        ENVIRONMENT="production",
+        DATABASE_URL="",
+        JWT_SECRET="test-jwt-secret",
+        STRIPE_SECRET_KEY="test-stripe-secret",
+    )
+
+    assert configuration.DATABASE_URL == ""
+
+
+def test_missing_database_url_keeps_health_alive_and_auth_not_ready(
+    monkeypatch,
+    caplog,
+):
+    monkeypatch.setattr(settings, "DATABASE_URL", "")
+    monkeypatch.setattr(database_session, "_engine", None)
+    monkeypatch.setattr(database_session, "_session_factory", None)
+
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        health = client.get("/health")
+        readiness = client.get("/health/ready")
+        auth = client.post(
+            "/api/v1/auth/google",
+            json={"id_token": "must-not-be-logged"},
+            headers={"Origin": "https://codelens-v1cn.vercel.app"},
+        )
+
+    assert health.status_code == 200
+    assert readiness.status_code == 503
+    assert readiness.json() == {"status": "not_ready", "database": "unavailable"}
+    assert auth.status_code == 503
+    assert "must-not-be-logged" not in auth.text
+    assert "must-not-be-logged" not in caplog.text
 
 
 def test_database_failure_category_detects_wrapped_dns_errors():
