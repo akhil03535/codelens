@@ -10,14 +10,33 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.graph.neo4j_service import store_file_relationships
 from app.models.models import ProcessingJob, ProcessingStatus, Repository, RepositoryFile
-from app.parsers.code_parser import ParsedFile, parse_file
-from app.rag.embeddings import generate_embeddings
+from app.parsers.code_parser import ParsedChunk, ParsedFile, add_context_header, parse_file
+from app.rag.embeddings import EMBEDDING_BATCH_SIZE, generate_embeddings
 from app.rag.llm import analyze_architecture
 from app.rag.vector_store import retrieve_chunks, store_chunks
 from app.services.github_service import cleanup_repo, clone_github_repo, extract_zip, scan_files
 from app.utils.helpers import extract_repo_name, generate_repo_id
 
 logger = logging.getLogger(__name__)
+DB_COMMIT_BATCH_SIZE = 100
+GRAPH_BATCH_SIZE = 25
+
+
+def _embed_and_store_batch(
+    repository_id: str,
+    chunks: List[ParsedChunk],
+    *,
+    reset_collection: bool,
+    id_offset: int,
+) -> int:
+    embeddings = generate_embeddings([add_context_header(chunk) for chunk in chunks])
+    return store_chunks(
+        repository_id,
+        chunks,
+        embeddings,
+        reset_collection=reset_collection,
+        id_offset=id_offset,
+    )
 
 
 async def _update_repo_status(
@@ -74,6 +93,7 @@ async def process_zip_repository(
     try:
         await _update_repo_status(db, repository_id, ProcessingStatus.CLONING, "Extracting ZIP", 5.0)
         repo_dir = extract_zip(zip_bytes, repository_id)
+        del zip_bytes
         await _run_pipeline(db, repository_id, repo_dir)
     except Exception as e:
         logger.exception(f"ZIP processing failed for {repository_id}")
@@ -86,23 +106,23 @@ async def process_zip_repository(
 
 async def _run_pipeline(db: AsyncSession, repository_id: str, repo_dir: Path) -> None:
     try:
-        # Stage 1: Scan files
-        await _update_repo_status(db, repository_id, ProcessingStatus.PARSING, "Scanning files", 15.0)
-        raw_files = scan_files(repo_dir)
-
-        if not raw_files:
-            raise RuntimeError("No supported source files found in repository")
-
-        # Stage 2: Parse files
+        # Parse one file at a time; keep only bounded embedding and graph batches.
         await _update_repo_status(db, repository_id, ProcessingStatus.PARSING, "Parsing code", 30.0)
-        parsed_files: List[ParsedFile] = []
         lang_counter: Counter = Counter()
         total_functions = 0
         total_classes = 0
+        files_count = 0
+        chunks_count = 0
+        chunks_stored = 0
+        db_pending = 0
+        pending_chunks: List[ParsedChunk] = []
+        graph_batch: List[ParsedFile] = []
+        embedding_stage_started = False
+        reset_collection = True
 
-        for file_path, content in raw_files:
+        for file_path, content in scan_files(repo_dir):
+            files_count += 1
             pf = parse_file(file_path, content)
-            parsed_files.append(pf)
             lang_counter[pf.language] += 1
             total_functions += len(pf.functions)
             total_classes += len(pf.classes)
@@ -118,29 +138,79 @@ async def _run_pipeline(db: AsyncSession, repository_id: str, repo_dir: Path) ->
                 imports=pf.imports[:50],  # Cap stored imports
             )
             db.add(db_file)
+            db_pending += 1
+            if db_pending >= DB_COMMIT_BATCH_SIZE:
+                await db.commit()
+                db_pending = 0
 
-        await db.commit()
+            graph_batch.append(
+                ParsedFile(
+                    file_path=pf.file_path,
+                    language=pf.language,
+                    chunks=[],
+                    imports=pf.imports,
+                    functions=pf.functions,
+                    classes=pf.classes,
+                    raw_content="",
+                )
+            )
+            if len(graph_batch) >= GRAPH_BATCH_SIZE:
+                store_file_relationships(repository_id, graph_batch)
+                graph_batch.clear()
 
-        # Stage 3: Embed chunks
-        await _update_repo_status(db, repository_id, ProcessingStatus.EMBEDDING, "Generating embeddings", 50.0)
-        all_chunks = []
-        for pf in parsed_files:
-            all_chunks.extend(pf.chunks)
+            for chunk in pf.chunks:
+                pending_chunks.append(chunk)
+                chunks_count += 1
+                if len(pending_chunks) >= EMBEDDING_BATCH_SIZE:
+                    if not embedding_stage_started:
+                        await _update_repo_status(
+                            db,
+                            repository_id,
+                            ProcessingStatus.EMBEDDING,
+                            "Generating embeddings",
+                            50.0,
+                        )
+                        db_pending = 0
+                        embedding_stage_started = True
+                    chunks_stored += _embed_and_store_batch(
+                        repository_id,
+                        pending_chunks,
+                        reset_collection=reset_collection,
+                        id_offset=chunks_stored,
+                    )
+                    reset_collection = False
+                    pending_chunks.clear()
 
-        if not all_chunks:
+        if db_pending:
+            await db.commit()
+
+        if files_count == 0:
+            raise RuntimeError("No supported source files found in repository")
+        if chunks_count == 0:
             raise RuntimeError("No code chunks generated")
 
-        texts = []
-        from app.parsers.code_parser import add_context_header
-        for chunk in all_chunks:
-            texts.append(add_context_header(chunk))
-
-        embeddings = generate_embeddings(texts)
-        chunks_stored = store_chunks(repository_id, all_chunks, embeddings)
+        if pending_chunks:
+            if not embedding_stage_started:
+                await _update_repo_status(
+                    db,
+                    repository_id,
+                    ProcessingStatus.EMBEDDING,
+                    "Generating embeddings",
+                    50.0,
+                )
+            chunks_stored += _embed_and_store_batch(
+                repository_id,
+                pending_chunks,
+                reset_collection=reset_collection,
+                id_offset=chunks_stored,
+            )
+            pending_chunks.clear()
 
         # Stage 4: Graph relationships
         await _update_repo_status(db, repository_id, ProcessingStatus.GRAPHING, "Building dependency graph", 75.0)
-        store_file_relationships(repository_id, parsed_files)
+        if graph_batch:
+            store_file_relationships(repository_id, graph_batch)
+            graph_batch.clear()
 
         # Stage 5: Architecture analysis (non-blocking — use a sample)
         await _update_repo_status(db, repository_id, ProcessingStatus.GRAPHING, "Analyzing architecture", 85.0)
@@ -163,7 +233,7 @@ async def _run_pipeline(db: AsyncSession, repository_id: str, repo_dir: Path) ->
 
         await _update_repo_status(
             db, repository_id, ProcessingStatus.READY, "Complete", 100.0,
-            files_count=len(raw_files),
+            files_count=files_count,
             chunks_count=chunks_stored,
             functions_count=total_functions,
             classes_count=total_classes,
@@ -174,7 +244,7 @@ async def _run_pipeline(db: AsyncSession, repository_id: str, repo_dir: Path) ->
         )
 
         logger.info(
-            f"Repository {repository_id} processed: {len(raw_files)} files, "
+            f"Repository {repository_id} processed: {files_count} files, "
             f"{chunks_stored} chunks, {total_functions} functions"
         )
 

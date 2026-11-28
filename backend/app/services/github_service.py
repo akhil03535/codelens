@@ -2,24 +2,10 @@ import io
 import logging
 import shutil
 import subprocess
-import zipfile
-from pathlib import Path
-from typing import List, Tuple
-
-from app.config.settings import settings
-from app.utils.helpers import is_binary_file
-
-logger = logging.getLogger(__name__)
-
-
-import io
-import logging
-import shutil
-import subprocess
 import time
 import zipfile
 from pathlib import Path
-from typing import List, Tuple
+from typing import Iterator, Tuple
 
 from app.config.settings import settings
 from app.utils.helpers import is_binary_file
@@ -96,11 +82,11 @@ def extract_zip(zip_bytes: bytes, repo_id: str) -> Path:
     return repo_dir
 
 
-def scan_files(repo_dir: Path) -> List[Tuple[str, str]]:
-    """Scan repo for supported source files. Returns (relative_path, content) tuples."""
+def scan_files(repo_dir: Path) -> Iterator[Tuple[str, str]]:
+    """Yield supported source files one at a time as (relative_path, content)."""
     supported = set(settings.SUPPORTED_EXTENSIONS)
     ignored = set(settings.IGNORED_DIRS)
-    results = []
+    files_scanned = 0
 
     for fpath in repo_dir.rglob("*"):
         if not fpath.is_file():
@@ -118,19 +104,19 @@ def scan_files(repo_dir: Path) -> List[Tuple[str, str]]:
             continue
 
         size = fpath.stat().st_size
-        if size > settings.MAX_FILE_SIZE_KB * 1024:
+        if size > settings.MAX_FILE_SIZE_MB * 1024 * 1024:
             logger.warning(f"Skipping large file ({size//1024}KB): {rel}")
             continue
 
         try:
             content = fpath.read_text(encoding="utf-8", errors="replace")
             if content.strip():
-                results.append((str(rel).replace("\\", "/"), content))
+                files_scanned += 1
+                yield str(rel).replace("\\", "/"), content
         except (IOError, OSError) as e:
             logger.warning(f"Cannot read {rel}: {e}")
 
-    logger.info(f"Scanned {len(results)} source files in {repo_dir}")
-    return results
+    logger.info(f"Scanned {files_scanned} source files in {repo_dir}")
 
 
 def cleanup_repo(repo_id: str) -> None:

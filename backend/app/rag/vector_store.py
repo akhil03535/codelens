@@ -1,26 +1,37 @@
+from __future__ import annotations
+
 import logging
 import re
-from typing import Dict, List, Optional
-
-import chromadb
-from chromadb.config import Settings as ChromaSettings
+from threading import Lock
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from app.config.settings import settings
 from app.parsers.code_parser import ParsedChunk, add_context_header
 
+if TYPE_CHECKING:
+    import chromadb
+
 logger = logging.getLogger(__name__)
 
 _client: Optional[chromadb.PersistentClient] = None
+_client_lock = Lock()
 
 
 def get_client() -> chromadb.PersistentClient:
     global _client
     if _client is None:
-        _client = chromadb.PersistentClient(
-            path=str(settings.CHROMA_DB_PATH),
-            settings=ChromaSettings(anonymized_telemetry=False),
-        )
-        logger.info("ChromaDB client initialized")
+        with _client_lock:
+            if _client is None:
+                import chromadb
+                from chromadb.config import Settings as ChromaSettings
+
+                client = chromadb.PersistentClient(
+                    path=str(settings.CHROMA_DB_PATH),
+                    settings=ChromaSettings(anonymized_telemetry=False),
+                )
+                _client = client
+                logger.info("ChromaDB client initialized")
+    assert _client is not None
     return _client
 
 
@@ -34,6 +45,9 @@ def store_chunks(
     repo_id: str,
     chunks: List[ParsedChunk],
     embeddings: List[List[float]],
+    *,
+    reset_collection: bool = True,
+    id_offset: int = 0,
 ) -> int:
     if not chunks:
         return 0
@@ -41,15 +55,23 @@ def store_chunks(
     client = get_client()
     col_name = _collection_name(repo_id)
 
-    try:
-        client.delete_collection(col_name)
-    except Exception:
-        pass
-
-    collection = client.create_collection(
-        name=col_name,
-        metadata={"repo_id": repo_id, "hnsw:space": "cosine"},
-    )
+    if reset_collection:
+        try:
+            client.delete_collection(col_name)
+        except Exception:
+            pass
+        collection = client.create_collection(
+            name=col_name,
+            metadata={"repo_id": repo_id, "hnsw:space": "cosine"},
+        )
+    else:
+        try:
+            collection = client.get_collection(col_name)
+        except Exception:
+            collection = client.create_collection(
+                name=col_name,
+                metadata={"repo_id": repo_id, "hnsw:space": "cosine"},
+            )
 
     batch_size = 400
     stored = 0
@@ -61,7 +83,7 @@ def store_chunks(
 
         ids = []
         for i, c in enumerate(batch):
-            raw_id = f"{repo_id}_{c.file_path}_{c.chunk_type}_{c.name or ''}_{start + i}"
+            raw_id = f"{repo_id}_{c.file_path}_{c.chunk_type}_{c.name or ''}_{id_offset + start + i}"
             ids.append(re.sub(r"[^a-zA-Z0-9_:-]", "_", raw_id)[:512])
 
         documents = [add_context_header(c) for c in batch]

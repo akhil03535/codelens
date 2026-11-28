@@ -2,11 +2,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-import firebase_admin
 from fastapi import HTTPException, status
-from firebase_admin import auth as firebase_auth
-from firebase_admin import credentials
-from firebase_admin import exceptions as firebase_exceptions
 
 from app.config.settings import settings
 
@@ -30,6 +26,9 @@ class FirebaseAuthService:
             )
 
         try:
+            import firebase_admin
+            from firebase_admin import credentials
+
             if self._app is None:
                 if firebase_admin._apps:
                     self._app = firebase_admin.get_app()
@@ -63,6 +62,9 @@ class FirebaseAuthService:
 
     def verify_token(self, token: str) -> dict[str, Any]:
         self._ensure_initialized()
+        from firebase_admin import auth as firebase_auth
+        from firebase_admin import exceptions as firebase_exceptions
+
         try:
             claims = firebase_auth.verify_id_token(
                 token,
@@ -102,6 +104,9 @@ class FirebaseAuthService:
         self, email: str, password: str, display_name: Optional[str] = None
     ) -> dict[str, Any]:
         self._ensure_initialized()
+        from firebase_admin import auth as firebase_auth
+        from firebase_admin import exceptions as firebase_exceptions
+
         try:
             user = firebase_auth.create_user(
                 email=email,
@@ -129,6 +134,9 @@ class FirebaseAuthService:
 
     def get_user(self, uid: str) -> dict[str, Any]:
         self._ensure_initialized()
+        from firebase_admin import auth as firebase_auth
+        from firebase_admin import exceptions as firebase_exceptions
+
         try:
             user = firebase_auth.get_user(uid, app=self._app)
             return {
@@ -150,6 +158,9 @@ class FirebaseAuthService:
 
     def update_user(self, uid: str, **kwargs) -> dict[str, Any]:
         self._ensure_initialized()
+        from firebase_admin import auth as firebase_auth
+        from firebase_admin import exceptions as firebase_exceptions
+
         try:
             firebase_auth.update_user(uid, app=self._app, **kwargs)
             user = firebase_auth.get_user(uid, app=self._app)
@@ -170,6 +181,9 @@ class FirebaseAuthService:
 
     def delete_user(self, uid: str) -> None:
         self._ensure_initialized()
+        from firebase_admin import auth as firebase_auth
+        from firebase_admin import exceptions as firebase_exceptions
+
         try:
             firebase_auth.delete_user(uid, app=self._app)
         except firebase_auth.UserNotFoundError:
@@ -183,6 +197,9 @@ class FirebaseAuthService:
 
     def set_custom_claims(self, uid: str, claims: dict[str, Any]) -> None:
         self._ensure_initialized()
+        from firebase_admin import auth as firebase_auth
+        from firebase_admin import exceptions as firebase_exceptions
+
         try:
             firebase_auth.set_custom_user_claims(uid, claims, app=self._app)
         except firebase_exceptions.FirebaseError:
@@ -196,6 +213,9 @@ class FirebaseAuthService:
         self, uid: str, additional_claims: Optional[dict[str, Any]] = None
     ) -> str:
         self._ensure_initialized()
+        from firebase_admin import auth as firebase_auth
+        from firebase_admin import exceptions as firebase_exceptions
+
         try:
             token = firebase_auth.create_custom_token(
                 uid,

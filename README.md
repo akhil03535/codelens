@@ -204,10 +204,12 @@ When disabled (default), dependency graphs are built from the PostgreSQL `reposi
 1. Create a new Web Service on [Render](https://render.com)
 2. Set root to `backend/`
 3. Build: `pip install -r requirements.txt`
-4. Start: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+4. Start with one worker: `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
 5. Add all `.env` values as environment variables
 6. Set `CORS_ORIGINS` to include `https://codelens-v1cn.vercel.app` and any other deployed frontend domains
 7. Make sure the Render service uses Python `3.11.9` if you are deploying as a Python service; Python `3.14` will try to build `pydantic-core` from source and fail on Render
+
+The backend keeps the embedding model and vector store out of startup and `/health`. The default `all-MiniLM-L6-v2` embedding model loads on the first RAG request through CPU ONNX Runtime; this avoids importing PyTorch for the default model. The first request may take longer while the model is downloaded and initialized. Keep the service at one Uvicorn worker on a 512 MiB instance. Custom `EMBEDDING_MODEL` values continue to use Sentence Transformers and PyTorch.
 
 ### Frontend → Vercel
 
