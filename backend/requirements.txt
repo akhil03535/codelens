@@ -18,6 +18,7 @@ cryptography==42.0.2
 
 # AI & ML
 sentence-transformers==3.3.1
+huggingface-hub==0.36.0
 chromadb==0.4.24
 numpy==1.26.4
 
