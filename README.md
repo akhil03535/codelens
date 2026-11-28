@@ -221,8 +221,10 @@ The backend keeps the embedding model and vector store out of startup and `/heal
 ### Database → Supabase
 
 1. Create a project on [Supabase](https://supabase.com)
-2. Copy the PostgreSQL connection string
-3. Use as `DATABASE_URL` (replace `postgres://` with `postgresql+asyncpg://`)
+2. Copy the PostgreSQL connection string. For Render, prefer the Supabase **Session Pooler** connection string if the direct database hostname is not reachable over IPv4.
+3. Use it as `DATABASE_URL`. The backend accepts `postgres://`, `postgresql://`, and `postgresql+asyncpg://` URLs; standard PostgreSQL schemes are normalized to `asyncpg`. Preserve the pooler hostname, port, encoded credentials, and `sslmode=require` query parameter exactly as shown in Supabase.
+
+`/health` is a liveness check and does not connect to PostgreSQL. `/health/ready` performs a lightweight database check and returns `503` while the database is unavailable.
 
 ---
 
@@ -233,8 +235,9 @@ Use `backend/.env` for backend secrets and `frontend/.env` for browser-safe fron
 | Variable | Put it in | Where it comes from | What it does |
 |----------|-----------|---------------------|--------------|
 | `GROQ_API_KEY` | `backend/.env` | Groq Console > API keys | LLM requests for chat and analysis |
-| `DATABASE_URL` | `backend/.env` | Supabase or your PostgreSQL host | Async database connection |
-| `DATABASE_URL_SYNC` | `backend/.env` | Supabase or your PostgreSQL host | Migrations and sync jobs |
+| `DATABASE_URL` | Render / `backend/.env` | Supabase Session Pooler or your PostgreSQL host | App's async PostgreSQL connection; preserve `sslmode=require` |
+| `DATABASE_URL_SYNC` | `backend/.env` | Supabase or your PostgreSQL host | Separate sync tooling; not used by the app runtime |
+| `DATABASE_CONNECT_TIMEOUT` | Render / `backend/.env` | `10` seconds by default | Bounds connection attempts during startup and readiness checks |
 | `JWT_SECRET` | `backend/.env` | Generate locally with `secrets.token_hex(32)` | Signs user JWTs |
 | `SUPABASE_URL` | `backend/.env` | Supabase Project Settings > API | Supabase project endpoint |
 | `SUPABASE_KEY` | `backend/.env` | Supabase Project Settings > API | Supabase anon key |

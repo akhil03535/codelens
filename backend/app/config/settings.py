@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     DATABASE_POOL_SIZE: int = 20
     DATABASE_MAX_OVERFLOW: int = 10
     DATABASE_POOL_TIMEOUT: int = 30
+    DATABASE_CONNECT_TIMEOUT: float = 10.0
 
     # Supabase Configuration
     SUPABASE_URL: str = ""

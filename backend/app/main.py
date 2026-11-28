@@ -13,7 +13,12 @@ from app.api.repository_routes import router as repo_router
 from app.api.chat_routes import router as chat_router
 from app.api.analysis_routes import router as analysis_router
 from app.config.settings import settings
-from app.database.session import create_tables
+from app.database.session import (
+    DatabaseConfigurationError,
+    check_database_connection,
+    create_tables,
+    log_database_failure,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -30,10 +35,7 @@ async def lifespan(app: FastAPI):
         await create_tables()
         logger.info("Database tables initialized")
     except Exception as exc:
-        logger.error(
-            "Database initialization failed (%s); continuing without database.",
-            type(exc).__name__,
-        )
+        log_database_failure(exc, "startup initialization")
     
     logger.info("Startup complete - embedding model will load on first request")
     yield
@@ -54,13 +56,12 @@ api_app = FastAPI(
 
 
 @api_app.exception_handler(SQLAlchemyError)
-async def database_error_handler(request: Request, exc: SQLAlchemyError):
-    logger.error(
-        "Database request failed: %s %s (%s)",
-        request.method,
-        request.url.path,
-        type(exc).__name__,
-    )
+@api_app.exception_handler(DatabaseConfigurationError)
+async def database_error_handler(
+    request: Request,
+    exc: SQLAlchemyError | DatabaseConfigurationError,
+):
+    log_database_failure(exc, f"request {request.method} {request.url.path}")
     return JSONResponse(
         status_code=503,
         content={"detail": "Database service is temporarily unavailable"},
@@ -77,6 +78,19 @@ api_app.include_router(analysis_router, prefix=PREFIX)
 @api_app.get("/health")
 async def health():
     return {"status": "healthy", "version": "1.0.0"}
+
+
+@api_app.get("/health/ready")
+async def readiness():
+    try:
+        await check_database_connection()
+    except Exception as exc:
+        log_database_failure(exc, "readiness probe")
+        return JSONResponse(
+            status_code=503,
+            content={"status": "not_ready", "database": "unavailable"},
+        )
+    return {"status": "ready", "database": "available"}
 
 
 app = CORSMiddleware(
