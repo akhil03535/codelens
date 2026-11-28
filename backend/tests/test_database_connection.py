@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import socket
 from unittest.mock import AsyncMock
 
@@ -99,6 +100,16 @@ def test_database_failure_category_detects_wrapped_dns_errors():
     assert database_failure_category(error) == "dns_resolution"
 
 
+def test_database_failure_category_detects_unreachable_network():
+    error = OperationalError(
+        "connect",
+        {},
+        OSError(errno.ENETUNREACH, "Network is unreachable"),
+    )
+
+    assert database_failure_category(error) == "network_unreachable"
+
+
 def test_database_diagnostics_log_only_host_and_failure_category(monkeypatch, caplog):
     monkeypatch.setattr(
         settings,
@@ -106,19 +117,27 @@ def test_database_diagnostics_log_only_host_and_failure_category(monkeypatch, ca
         "postgresql+asyncpg://db-user:secret-password@db.example.com/"
         "app?sslmode=require&token=secret-query",
     )
+    monkeypatch.setattr(
+        database_session,
+        "resolve_database_address_families",
+        AsyncMock(return_value="IPv4,IPv6"),
+    )
     error = OperationalError(
         "connect",
         {},
         socket.gaierror(-2, "Name or service not known"),
     )
 
-    log_database_failure(error, "startup")
+    asyncio.run(log_database_failure(error, "startup"))
 
     assert "host=db.example.com" in caplog.text
+    assert "port=5432" in caplog.text
+    assert "driver=postgresql+asyncpg" in caplog.text
+    assert "sslmode=require" in caplog.text
+    assert "resolved_families=IPv4,IPv6" in caplog.text
     assert "category=dns_resolution" in caplog.text
     assert "secret-password" not in caplog.text
     assert "secret-query" not in caplog.text
-    assert "sslmode" not in caplog.text
 
 
 def test_health_is_liveness_and_readiness_reports_database_failure(monkeypatch):

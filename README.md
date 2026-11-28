@@ -221,7 +221,7 @@ The backend keeps the embedding model and vector store out of startup and `/heal
 ### Database → Supabase
 
 1. Create a project on [Supabase](https://supabase.com)
-2. Copy the PostgreSQL connection string. For Render, prefer the Supabase **Session Pooler** connection string if the direct database hostname is not reachable over IPv4.
+2. Copy the PostgreSQL connection string. For Render on IPv4, choose Supabase **Session Pooler**. Use the exact pooler hostname and username from the dashboard; do not use the direct `db.<project-ref>.supabase.co` hostname. The shared session pooler uses port `5432`.
 3. Use it as `DATABASE_URL`. The backend accepts `postgres://`, `postgresql://`, and `postgresql+asyncpg://` URLs; standard PostgreSQL schemes are normalized to `asyncpg`. Preserve the pooler hostname, port, encoded credentials, and `sslmode=require` query parameter exactly as shown in Supabase.
 
 `/health` is a liveness check and does not connect to PostgreSQL. `/health/ready` performs a lightweight database check and returns `503` while the database is unavailable.

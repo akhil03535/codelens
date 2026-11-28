@@ -1,3 +1,5 @@
+import asyncio
+import errno
 import logging
 import socket
 import ssl
@@ -55,6 +57,53 @@ def database_hostname() -> str:
         return "<invalid DATABASE_URL>"
 
 
+def database_connection_target() -> tuple[str, int | str, str, str]:
+    try:
+        url = normalize_database_url(settings.DATABASE_URL)
+    except DatabaseConfigurationError:
+        return "<invalid DATABASE_URL>", "<unknown>", "<invalid>", "<unknown>"
+
+    sslmode = url.query.get("sslmode", "<driver-default:prefer>")
+    if sslmode not in {
+        "disable",
+        "allow",
+        "prefer",
+        "require",
+        "verify-ca",
+        "verify-full",
+    }:
+        sslmode = "<custom>"
+    return url.host or "<missing>", url.port or 5432, url.drivername, sslmode
+
+
+async def resolve_database_address_families(host: str, port: int | str) -> str:
+    if host.startswith("<"):
+        return "not_resolved"
+
+    try:
+        addresses = await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(
+                host,
+                port,
+                type=socket.SOCK_STREAM,
+            ),
+            timeout=2,
+        )
+    except socket.gaierror:
+        return "unresolved"
+    except asyncio.TimeoutError:
+        return "lookup_timeout"
+    except OSError:
+        return "lookup_failed"
+
+    families = {
+        "IPv4" if family == socket.AF_INET else "IPv6"
+        for family, *_ in addresses
+        if family in {socket.AF_INET, socket.AF_INET6}
+    }
+    return ",".join(sorted(families)) or "none"
+
+
 def database_failure_category(error: BaseException) -> str:
     pending = [error]
     seen = set()
@@ -70,6 +119,10 @@ def database_failure_category(error: BaseException) -> str:
             return "invalid_configuration"
         if isinstance(current, socket.gaierror):
             return "dns_resolution"
+        if isinstance(current, OSError) and current.errno == errno.ENETUNREACH:
+            return "network_unreachable"
+        if isinstance(current, OSError) and current.errno == errno.EHOSTUNREACH:
+            return "host_unreachable"
         if isinstance(current, ssl.SSLError):
             return "tls_handshake"
         if isinstance(current, TimeoutError):
@@ -94,13 +147,20 @@ def database_failure_category(error: BaseException) -> str:
     return "database_connection" if saw_sqlalchemy_error else "database_error"
 
 
-def log_database_failure(error: BaseException, operation: str) -> None:
+async def log_database_failure(error: BaseException, operation: str) -> None:
+    host, port, driver, sslmode = database_connection_target()
+    address_families = await resolve_database_address_families(host, port)
     logger.error(
-        "PostgreSQL %s failed (category=%s, host=%s). Check the Render "
-        "DATABASE_URL hostname, port, and Supabase network configuration.",
+        "PostgreSQL connection failure (operation=%s, category=%s, host=%s, "
+        "port=%s, driver=%s, sslmode=%s, resolved_families=%s). Check the "
+        "Render DATABASE_URL hostname, port, and Supabase network configuration.",
         operation,
         database_failure_category(error),
-        database_hostname(),
+        host,
+        port,
+        driver,
+        sslmode,
+        address_families,
     )
 
 

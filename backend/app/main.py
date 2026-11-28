@@ -35,7 +35,7 @@ async def lifespan(app: FastAPI):
         await create_tables()
         logger.info("Database tables initialized")
     except Exception as exc:
-        log_database_failure(exc, "startup initialization")
+        await log_database_failure(exc, "startup initialization")
     
     logger.info("Startup complete - embedding model will load on first request")
     yield
@@ -61,7 +61,7 @@ async def database_error_handler(
     request: Request,
     exc: SQLAlchemyError | DatabaseConfigurationError,
 ):
-    log_database_failure(exc, f"request {request.method} {request.url.path}")
+    await log_database_failure(exc, f"request {request.method} {request.url.path}")
     return JSONResponse(
         status_code=503,
         content={"detail": "Database service is temporarily unavailable"},
@@ -85,7 +85,7 @@ async def readiness():
     try:
         await check_database_connection()
     except Exception as exc:
-        log_database_failure(exc, "readiness probe")
+        await log_database_failure(exc, "readiness probe")
         return JSONResponse(
             status_code=503,
             content={"status": "not_ready", "database": "unavailable"},
