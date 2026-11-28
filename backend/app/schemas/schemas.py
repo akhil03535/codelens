@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, EmailStr, field_validator, model_validator
 
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 
 # ─── Auth ───────────────────────────────────────────────────────────────────
 
@@ -36,6 +36,10 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(min_length=1, max_length=8192)
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
@@ -47,6 +51,8 @@ class UserResponse(BaseModel):
     email: str
     username: str
     full_name: Optional[str]
+    profile_picture: Optional[str] = None
+    auth_provider: str = "password"
     is_active: bool
     created_at: datetime
 

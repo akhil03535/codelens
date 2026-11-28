@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { extractError } from "../services/api";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 
 function AuthCard({ children, title, sub }: { children: React.ReactNode; title: string; sub: React.ReactNode }) {
   return (
@@ -42,6 +43,12 @@ export function Login() {
 
   return (
     <AuthCard title="Sign in" sub="Sign in to your CodeLens AI account">
+      <GoogleSignInButton onSuccess={() => navigate("/dashboard")} />
+      <div className="my-5 flex items-center gap-3 text-xs text-muted">
+        <span className="h-px flex-1 bg-bg-border" />
+        or sign in with email
+        <span className="h-px flex-1 bg-bg-border" />
+      </div>
       <form onSubmit={submit} className="space-y-4">
         <div>
           <label className="text-sm text-text-dim block mb-1">Email</label>
@@ -91,6 +98,12 @@ export function Signup() {
 
   return (
     <AuthCard title="Create account" sub="Start understanding codebases with AI">
+      <GoogleSignInButton onSuccess={() => navigate("/dashboard")} />
+      <div className="my-5 flex items-center gap-3 text-xs text-muted">
+        <span className="h-px flex-1 bg-bg-border" />
+        or create an account with email
+        <span className="h-px flex-1 bg-bg-border" />
+      </div>
       <form onSubmit={submit} className="space-y-4">
         <div>
           <label className="text-sm text-text-dim block mb-1">Full name (optional)</label>

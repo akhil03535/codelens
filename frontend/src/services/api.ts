@@ -1,31 +1,70 @@
-import axios, { AxiosInstance } from "axios";
+import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "");
+let accessToken: string | null = null;
+interface AuthSessionResponse {
+  access_token: string;
+  user: {
+    id: string;
+    email: string;
+    username: string;
+    full_name?: string;
+    profile_picture?: string | null;
+    auth_provider?: string;
+  };
+}
+let refreshRequest: Promise<AuthSessionResponse> | null = null;
+
+export const setAccessToken = (token: string | null) => {
+  accessToken = token;
+};
 
 const http: AxiosInstance = axios.create({
   baseURL: apiBaseUrl ? `${apiBaseUrl}/api/v1` : "/api/v1",
   timeout: 300_000,
+  withCredentials: true,
 });
 
 http.interceptors.request.use(cfg => {
-  const token = localStorage.getItem("cl_token");
-  if (token && cfg.headers) cfg.headers.Authorization = `Bearer ${token}`;
+  if (accessToken) cfg.headers.Authorization = `Bearer ${accessToken}`;
   return cfg;
-}, err => Promise.reject(err));
+});
+
+type RetriableRequestConfig = InternalAxiosRequestConfig & { _authRetry?: boolean };
+
+const refreshSession = () => {
+  if (!refreshRequest) {
+    refreshRequest = http.post<AuthSessionResponse>("/auth/refresh", {}).then(({ data }) => {
+      setAccessToken(data.access_token);
+      return data;
+    }).finally(() => {
+      refreshRequest = null;
+    });
+  }
+  return refreshRequest;
+};
 
 http.interceptors.response.use(
-  r => r,
-  err => {
-    // Only redirect on 401 if not already on login page
-    if (err.response?.status === 401 && !window.location.pathname.includes("/login")) {
-      localStorage.removeItem("cl_token");
-      localStorage.removeItem("cl_user");
-      // Use setTimeout to avoid race conditions with redirect
-      setTimeout(() => {
-        window.location.href = "/login";
-      }, 0);
+  response => response,
+  async (error: AxiosError) => {
+    const request = error.config as RetriableRequestConfig | undefined;
+    const endpoint = request?.url || "";
+    const isGoogleLink = /\/auth\/google\/link(?:\?|$)/.test(endpoint);
+    const isAuthEndpoint = !isGoogleLink && /\/auth\/(login|signup|google|refresh|logout)(?:\/|\?|$)/.test(endpoint);
+    if (error.response?.status !== 401 || !request || request._authRetry || isAuthEndpoint) {
+      return Promise.reject(error);
     }
-    return Promise.reject(err);
+
+    request._authRetry = true;
+    try {
+      const session = await refreshSession();
+      request.headers.Authorization = `Bearer ${session.access_token}`;
+      return http(request);
+    } catch (refreshError) {
+      setAccessToken(null);
+      window.dispatchEvent(new Event("auth:expired"));
+      return Promise.reject(refreshError);
+    }
   }
 );
 
@@ -48,6 +87,20 @@ export const authApi = {
   signup: async (email: string, username: string, password: string, full_name?: string) => {
     const { data } = await http.post("/auth/signup", { email, username, password, full_name });
     return data;
+  },
+  google: async (id_token: string) => {
+    const { data } = await http.post("/auth/google", { id_token });
+    return data;
+  },
+  linkGoogle: async (id_token: string) => {
+    const { data } = await http.post("/auth/google/link", { id_token });
+    return data;
+  },
+  refresh: async () => {
+    return refreshSession();
+  },
+  logout: async () => {
+    await http.post("/auth/logout", {});
   },
   me: async () => {
     const { data } = await http.get("/auth/me");

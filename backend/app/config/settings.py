@@ -1,7 +1,9 @@
+import json
+import os
 from pathlib import Path
 from typing import List, Optional
-import os
-from pydantic import field_validator, ConfigDict
+
+from pydantic import ConfigDict, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -179,9 +181,16 @@ class Settings(BaseSettings):
         """Create necessary directories on startup and parse CORS_ORIGINS"""
         # Parse CORS_ORIGINS from environment or use defaults
         if self.CORS_ORIGINS:
-            # If it's a string, split by comma
             if isinstance(self.CORS_ORIGINS, str):
-                self.CORS_ORIGINS = [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+                configured_origins = self.CORS_ORIGINS.strip()
+                try:
+                    parsed_origins = json.loads(configured_origins)
+                except json.JSONDecodeError:
+                    parsed_origins = configured_origins.split(",")
+                if isinstance(parsed_origins, list):
+                    self.CORS_ORIGINS = [str(origin).strip().rstrip("/") for origin in parsed_origins if str(origin).strip()]
+                else:
+                    self.CORS_ORIGINS = [origin.strip().rstrip("/") for origin in configured_origins.split(",") if origin.strip()]
         else:
             # Use default origins
             self.CORS_ORIGINS = [

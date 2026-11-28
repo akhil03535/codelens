@@ -145,6 +145,10 @@ Open: http://localhost:5173
 | POST | `/api/v1/auth/signup` | Create account |
 | POST | `/api/v1/auth/login` | Login, get JWT |
 | GET  | `/api/v1/auth/me` | Current user |
+| POST | `/api/v1/auth/google` | Verify a Firebase Google ID token and sign in |
+| POST | `/api/v1/auth/google/link` | Link Google to the authenticated account |
+| POST | `/api/v1/auth/refresh` | Rotate the HttpOnly refresh-token cookie |
+| POST | `/api/v1/auth/logout` | Revoke the current refresh session |
 | POST | `/api/v1/repositories/github` | Index GitHub repo |
 | POST | `/api/v1/repositories/zip` | Index ZIP upload |
 | GET  | `/api/v1/repositories` | List user's repos |
@@ -259,6 +263,35 @@ Use `backend/.env` for backend secrets and `frontend/.env` for browser-safe fron
 | `VITE_POSTHOG_API_KEY` | `frontend/.env` | PostHog project settings | Browser analytics |
 
 If you only want the minimum working deployment, fill these first: `GROQ_API_KEY`, `DATABASE_URL`, `DATABASE_URL_SYNC`, `JWT_SECRET`, and `VITE_API_BASE_URL`. The optional services can stay blank until you actually use them.
+
+---
+
+## Google Authentication and Sessions
+
+The login and signup pages support email/password and Firebase Google Sign-In. The browser sends a Firebase ID token to the backend; the backend verifies the token with Firebase Admin and only then creates or looks up the CodeLens user. Browser-provided UID, email, and profile claims are not trusted.
+
+### Configure Firebase
+
+1. In Firebase Console, enable **Authentication → Sign-in method → Google**.
+2. Add `localhost` and every production/preview frontend hostname to **Authentication → Settings → Authorized domains**.
+3. Configure the backend environment on Render:
+   - `FIREBASE_AUTH_ENABLED=true`
+   - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` from the Firebase service-account credentials
+   - `JWT_SECRET` and `DATABASE_URL` as usual
+   - `CORS_ORIGINS` as a comma-separated list containing the exact frontend origins, for example `https://your-app.vercel.app,http://localhost:5173`
+   - `ENVIRONMENT=production` to enable Secure, cross-site refresh cookies
+4. Configure these browser-safe Vite variables in Vercel (and `frontend/.env` for local development): `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`. `VITE_FIREBASE_PROJECT_ID` must match the backend `FIREBASE_PROJECT_ID`.
+5. Set `VITE_API_BASE_URL` to the backend origin in Vercel. Firebase web configuration values are public client configuration, not service-account credentials; never put the Firebase private key or other backend secrets in a `VITE_*` variable.
+
+### Apply the database update
+
+Before deploying the new backend, run [002_google_auth_and_sessions.sql](./backend/migrations/002_google_auth_and_sessions.sql) once against the existing Supabase PostgreSQL database (for example, in the Supabase SQL Editor). It makes `hashed_password` nullable for Google-only accounts and adds Firebase profile fields plus refresh-session and rate-limit tables. The API's existing `create_all` startup only creates missing tables; it does not alter the existing `users` table.
+
+### Session behavior
+
+Access JWTs are kept in browser memory and refreshed automatically. Firebase's browser auth persistence is also memory-only; refresh tokens are opaque, stored hashed in PostgreSQL, rotated on use, and sent only as HttpOnly cookies. Production cookies use `Secure` and `SameSite=None`; HTTPS is required. Ensure CORS allows the exact frontend origin with credentials. Some browsers block third-party cookies between unrelated Vercel and Render domains; using frontend and API custom domains under the same site avoids that limitation.
+
+Existing email/password users link Google from **Settings** after signing in. Linking requires the Google account's verified email to match the currently authenticated CodeLens account; a Google login with an email already in use is not silently linked. Login, signup, Google login, and account linking are rate-limited to 10 attempts per minute per client IP and endpoint. Authentication state is no longer persisted in `localStorage`; users with an old pre-refresh-token session will need to sign in again after deployment.
 
 ---
 

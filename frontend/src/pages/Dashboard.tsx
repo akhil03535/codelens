@@ -115,8 +115,11 @@ export default function Dashboard() {
           <span className="text-xl">🔭</span> CodeLens AI
         </Link>
         <div className="flex items-center gap-4">
-          <span className="text-sm text-text-dim">@{user?.username}</span>
-          <button onClick={logout} className="btn-ghost text-sm">Sign out</button>
+          {user?.profile_picture && (
+            <img src={user.profile_picture} alt="" className="h-8 w-8 rounded-full" referrerPolicy="no-referrer" />
+          )}
+          <span className="text-sm text-text-dim">{user?.full_name || `@${user?.username}`}</span>
+          <button onClick={() => void logout().catch(() => alert("Could not invalidate the server session. Please retry."))} className="btn-ghost text-sm">Sign out</button>
         </div>
       </header>
 
