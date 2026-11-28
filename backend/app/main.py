@@ -4,6 +4,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.requests import Request
 
 from app.api.auth_routes import router as auth_router
 from app.api.repository_routes import router as repo_router
@@ -26,8 +29,11 @@ async def lifespan(app: FastAPI):
     try:
         await create_tables()
         logger.info("Database tables initialized")
-    except Exception as e:
-        logger.warning(f"Database initialization failed: {e}. Continuing without database.")
+    except Exception as exc:
+        logger.error(
+            "Database initialization failed (%s); continuing without database.",
+            type(exc).__name__,
+        )
     
     logger.info("Startup complete - embedding model will load on first request")
     yield
@@ -39,28 +45,44 @@ async def lifespan(app: FastAPI):
     logger.info("Shutdown complete")
 
 
-app = FastAPI(
+api_app = FastAPI(
     title="CodeLens AI",
     description="AI-powered codebase understanding platform",
     version="1.0.0",
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+@api_app.exception_handler(SQLAlchemyError)
+async def database_error_handler(request: Request, exc: SQLAlchemyError):
+    logger.error(
+        "Database request failed: %s %s (%s)",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "Database service is temporarily unavailable"},
+    )
+
 
 PREFIX = settings.API_PREFIX
-app.include_router(auth_router, prefix=PREFIX)
-app.include_router(repo_router, prefix=PREFIX)
-app.include_router(chat_router, prefix=PREFIX)
-app.include_router(analysis_router, prefix=PREFIX)
+api_app.include_router(auth_router, prefix=PREFIX)
+api_app.include_router(repo_router, prefix=PREFIX)
+api_app.include_router(chat_router, prefix=PREFIX)
+api_app.include_router(analysis_router, prefix=PREFIX)
 
 
-@app.get("/health")
+@api_app.get("/health")
 async def health():
     return {"status": "healthy", "version": "1.0.0"}
+
+
+app = CORSMiddleware(
+    app=api_app,
+    allow_origins=settings.CORS_ORIGINS or [],
+    allow_credentials=settings.CORS_ALLOW_CREDENTIALS,
+    allow_methods=settings.CORS_ALLOW_METHODS,
+    allow_headers=settings.CORS_ALLOW_HEADERS,
+)

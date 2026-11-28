@@ -206,7 +206,7 @@ When disabled (default), dependency graphs are built from the PostgreSQL `reposi
 3. Build: `pip install -r requirements.txt`
 4. Start with one worker: `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`
 5. Add all `.env` values as environment variables
-6. Set `CORS_ORIGINS` to include `https://codelens-v1cn.vercel.app` and any other deployed frontend domains
+6. Set `CORS_ORIGINS` to include the exact frontend origin `https://codelens-v1cn.vercel.app` (and any other deployed frontend domains), and keep `CORS_ALLOW_CREDENTIALS=true` for refresh-cookie requests. Do not use wildcard origins with credentials.
 7. Make sure the Render service uses Python `3.11.9` if you are deploying as a Python service; Python `3.14` will try to build `pydantic-core` from source and fail on Render
 
 The backend keeps the embedding model and vector store out of startup and `/health`. The default `all-MiniLM-L6-v2` embedding model loads on the first RAG request through CPU ONNX Runtime; this avoids importing PyTorch for the default model. The first request may take longer while the model is downloaded and initialized. Keep the service at one Uvicorn worker on a 512 MiB instance. Custom `EMBEDDING_MODEL` values continue to use Sentence Transformers and PyTorch.
@@ -280,7 +280,7 @@ The login and signup pages support email/password and Firebase Google Sign-In. T
    - `FIREBASE_AUTH_ENABLED=true`
    - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` from the Firebase service-account credentials
    - `JWT_SECRET` and `DATABASE_URL` as usual
-   - `CORS_ORIGINS` as a comma-separated list containing the exact frontend origins, for example `https://your-app.vercel.app,http://localhost:5173`
+   - `CORS_ORIGINS` as a comma-separated list containing the exact frontend origins, including `https://codelens-v1cn.vercel.app`; keep `CORS_ALLOW_CREDENTIALS=true`
    - `ENVIRONMENT=production` to enable Secure, cross-site refresh cookies
 4. Configure these browser-safe Vite variables in Vercel (and `frontend/.env` for local development): `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID`. `VITE_FIREBASE_PROJECT_ID` must match the backend `FIREBASE_PROJECT_ID`.
 5. Set `VITE_API_BASE_URL` to the backend origin in Vercel. Firebase web configuration values are public client configuration, not service-account credentials; never put the Firebase private key or other backend secrets in a `VITE_*` variable.

@@ -1,6 +1,10 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from "axios";
 
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "");
+const API_PREFIX = "/api/v1";
+const configuredApiBaseUrl = import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/+$/, "");
+const apiBaseUrl = configuredApiBaseUrl
+  ? `${configuredApiBaseUrl.replace(/(?:\/api\/v1)+$/i, "")}${API_PREFIX}`
+  : API_PREFIX;
 let accessToken: string | null = null;
 interface AuthSessionResponse {
   access_token: string;
@@ -20,7 +24,7 @@ export const setAccessToken = (token: string | null) => {
 };
 
 const http: AxiosInstance = axios.create({
-  baseURL: apiBaseUrl ? `${apiBaseUrl}/api/v1` : "/api/v1",
+  baseURL: apiBaseUrl,
   timeout: 300_000,
   withCredentials: true,
 });

@@ -134,8 +134,14 @@ class Settings(BaseSettings):
     # ============================================================
     CORS_ORIGINS: Optional[str] = None  # Set from env or use default in model_post_init
     CORS_ALLOW_CREDENTIALS: bool = True
-    CORS_ALLOW_METHODS: List[str] = ["*"]
-    CORS_ALLOW_HEADERS: List[str] = ["*"]
+    CORS_ALLOW_METHODS: List[str] = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    CORS_ALLOW_HEADERS: List[str] = [
+        "Authorization",
+        "Content-Type",
+        "Accept",
+        "Origin",
+        "X-Requested-With",
+    ]
 
     # Rate limiting
     RATE_LIMIT_REQUESTS: int = 100
