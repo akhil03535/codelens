@@ -72,15 +72,35 @@ def test_auth_post_schemas_keep_cors_on_expected_responses(monkeypatch):
             json={},
             headers={"Origin": PRODUCTION_ORIGIN},
         )
+        signup_get = client.get("/api/v1/auth/signup")
 
     assert google.status_code == 401
     assert refresh.status_code == 401
     assert logout.status_code == 200
+    assert signup_get.status_code == 405
     for response in (google, refresh, logout):
         assert response.headers["access-control-allow-origin"] == PRODUCTION_ORIGIN
         assert response.headers["access-control-allow-credentials"] == "true"
     assert "secure" in logout.headers["set-cookie"].lower()
     assert "samesite=none" in logout.headers["set-cookie"].lower()
+
+
+def test_refresh_cookie_uses_forwarded_https_when_environment_is_unset(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    with _client(monkeypatch) as client:
+        response = client.post(
+            "/api/v1/auth/logout",
+            json={},
+            headers={
+                "Origin": PRODUCTION_ORIGIN,
+                "X-Forwarded-Proto": "https",
+            },
+        )
+
+    cookie = response.headers["set-cookie"].lower()
+    assert response.status_code == 200
+    assert "secure" in cookie
+    assert "samesite=none" in cookie
 
 
 def test_database_errors_return_safe_cors_enabled_service_unavailable(monkeypatch):

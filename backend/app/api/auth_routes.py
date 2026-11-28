@@ -35,6 +35,15 @@ REFRESH_COOKIE_NAME = "codelens_refresh"
 REFRESH_COOKIE_PATH = "/api/v1/auth"
 
 
+def _secure_cookie_request(request: Request) -> bool:
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+    return (
+        settings.ENVIRONMENT == "production"
+        or request.url.scheme.lower() == "https"
+        or forwarded_proto == "https"
+    )
+
+
 def _validate_origin(request: Request) -> None:
     origin = request.headers.get("origin")
     allowed_origins = settings.CORS_ORIGINS or []
@@ -42,24 +51,26 @@ def _validate_origin(request: Request) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Request origin is not allowed")
 
 
-def _set_refresh_cookie(response: Response, token: str) -> None:
+def _set_refresh_cookie(response: Response, token: str, request: Request) -> None:
+    secure = _secure_cookie_request(request)
     response.set_cookie(
         key=REFRESH_COOKIE_NAME,
         value=token,
         max_age=settings.REFRESH_TOKEN_EXPIRATION_DAYS * 24 * 60 * 60,
         httponly=True,
-        secure=settings.ENVIRONMENT == "production",
-        samesite="none" if settings.ENVIRONMENT == "production" else "lax",
+        secure=secure,
+        samesite="none" if secure else "lax",
         path=REFRESH_COOKIE_PATH,
     )
 
 
-def _clear_refresh_cookie(response: Response) -> None:
+def _clear_refresh_cookie(response: Response, request: Request) -> None:
+    secure = _secure_cookie_request(request)
     response.delete_cookie(
         key=REFRESH_COOKIE_NAME,
         httponly=True,
-        secure=settings.ENVIRONMENT == "production",
-        samesite="none" if settings.ENVIRONMENT == "production" else "lax",
+        secure=secure,
+        samesite="none" if secure else "lax",
         path=REFRESH_COOKIE_PATH,
     )
 
@@ -128,11 +139,16 @@ async def _create_session(db: AsyncSession, user: User) -> tuple[AuthRefreshSess
     return session, token
 
 
-async def _login_response(db: AsyncSession, user: User, response: Response) -> TokenResponse:
+async def _login_response(
+    db: AsyncSession,
+    user: User,
+    response: Response,
+    request: Request,
+) -> TokenResponse:
     session, refresh_token = await _create_session(db, user)
     await db.commit()
     await db.refresh(user)
-    _set_refresh_cookie(response, refresh_token)
+    _set_refresh_cookie(response, refresh_token, request)
     return TokenResponse(
         access_token=create_access_token(user.id, user.email, session_id=session.id),
         user=UserResponse.model_validate(user),
@@ -187,7 +203,7 @@ async def signup(
     db.add(user)
     try:
         await db.flush()
-        return await _login_response(db, user, response)
+        return await _login_response(db, user, response, request)
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status.HTTP_409_CONFLICT, "Email or username already registered")
@@ -210,7 +226,7 @@ async def login(
     if not user.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Account deactivated")
 
-    return await _login_response(db, user, response)
+    return await _login_response(db, user, response, request)
 
 
 @router.post("/google", response_model=TokenResponse)
@@ -231,7 +247,7 @@ async def google_login(
     if user:
         if not user.is_active:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Account deactivated")
-        return await _login_response(db, user, response)
+        return await _login_response(db, user, response, request)
 
     result = await db.execute(select(User).where(func.lower(User.email) == email))
     if result.scalar_one_or_none():
@@ -264,13 +280,13 @@ async def google_login(
         if existing_user:
             if not existing_user.is_active:
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "Account deactivated")
-            return await _login_response(db, existing_user, response)
+            return await _login_response(db, existing_user, response, request)
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "An account with this email already exists. Sign in first, then link Google from Settings.",
         )
 
-    return await _login_response(db, user, response)
+    return await _login_response(db, user, response, request)
 
 
 @router.post("/google/link", response_model=UserResponse)
@@ -360,7 +376,7 @@ async def refresh_session(
         await db.rollback()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Refresh session is invalid or expired")
     await db.commit()
-    _set_refresh_cookie(response, new_refresh_token)
+    _set_refresh_cookie(response, new_refresh_token, request)
     return TokenResponse(
         access_token=create_access_token(user.id, user.email, session_id=session.id),
         user=UserResponse.model_validate(user),
@@ -385,7 +401,7 @@ async def logout(
             .values(revoked_at=datetime.now(timezone.utc))
         )
         await db.commit()
-    _clear_refresh_cookie(response)
+    _clear_refresh_cookie(response, request)
     return {"status": "signed_out"}
 
 

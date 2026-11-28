@@ -15,11 +15,25 @@ class FirebaseAuthService:
 
     def _ensure_initialized(self):
         if not settings.FIREBASE_AUTH_ENABLED:
+            logger.error("Firebase Authentication is disabled (configuration=FIREBASE_AUTH_ENABLED)")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Google sign-in is currently unavailable",
             )
-        if not all((settings.FIREBASE_PROJECT_ID, settings.FIREBASE_PRIVATE_KEY, settings.FIREBASE_CLIENT_EMAIL)):
+        missing_variables = [
+            name
+            for name, value in (
+                ("FIREBASE_PROJECT_ID", settings.FIREBASE_PROJECT_ID),
+                ("FIREBASE_PRIVATE_KEY", settings.FIREBASE_PRIVATE_KEY),
+                ("FIREBASE_CLIENT_EMAIL", settings.FIREBASE_CLIENT_EMAIL),
+            )
+            if not value
+        ]
+        if missing_variables:
+            logger.error(
+                "Firebase Admin configuration is incomplete (missing_variables=%s)",
+                ",".join(missing_variables),
+            )
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Google sign-in is not configured",
@@ -46,7 +60,7 @@ class FirebaseAuthService:
                     )
 
             if self._app.project_id != settings.FIREBASE_PROJECT_ID:
-                logger.error("Firebase Admin project does not match configured project")
+                logger.error("Firebase Admin project mismatch (configured_project_matches=false)")
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Google sign-in is not configured correctly",

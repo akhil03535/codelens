@@ -1,8 +1,14 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException, Response
+from fastapi.security import HTTPAuthorizationCredentials
+from firebase_admin import auth as firebase_auth
+from sqlalchemy.exc import OperationalError
+
 from app.api import auth_routes
 from app.auth.firebase_service import firebase_service
 from app.auth.jwt import (
@@ -13,10 +19,6 @@ from app.auth.jwt import (
 )
 from app.models.models import User
 from app.schemas.schemas import GoogleAuthRequest
-from fastapi import HTTPException, Response
-from fastapi.security import HTTPAuthorizationCredentials
-from firebase_admin import auth as firebase_auth
-from sqlalchemy.exc import OperationalError
 
 
 class ScalarResult:
@@ -124,6 +126,42 @@ def test_firebase_verifier_rejects_expired_id_tokens(monkeypatch):
 
     assert error.value.status_code == 401
     assert "expired-firebase-token" not in error.value.detail
+
+
+def test_firebase_configuration_diagnostic_never_logs_secret_values(monkeypatch, caplog):
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", "")
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PRIVATE_KEY", "do-not-log-this-private-key")
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_CLIENT_EMAIL", "")
+
+    from app.auth.firebase_service import FirebaseAuthService
+
+    service = FirebaseAuthService()
+    with pytest.raises(HTTPException) as error:
+        service._ensure_initialized()
+
+    assert error.value.status_code == 503
+    assert "FIREBASE_PROJECT_ID,FIREBASE_CLIENT_EMAIL" in caplog.text
+    assert "do-not-log-this-private-key" not in caplog.text
+
+
+def test_firebase_admin_project_mismatch_is_logged_without_project_ids(monkeypatch, caplog):
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", "expected-project")
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PRIVATE_KEY", "private-key")
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_CLIENT_EMAIL", "service@example.com")
+
+    from app.auth.firebase_service import FirebaseAuthService
+
+    service = FirebaseAuthService()
+    service._app = SimpleNamespace(project_id="unexpected-project")
+    with pytest.raises(HTTPException) as error:
+        service._ensure_initialized()
+
+    assert error.value.status_code == 503
+    assert "Firebase Admin project mismatch" in caplog.text
+    assert "expected-project" not in caplog.text
+    assert "unexpected-project" not in caplog.text
 
 
 def test_firebase_service_error_logs_do_not_include_token_or_exception_text(
@@ -291,7 +329,15 @@ def test_refresh_rotates_cookie_and_returns_session_bound_access_token(monkeypat
         created_at=datetime.now(timezone.utc),
     )
     db = FakeDatabase([SessionResult((session, user)), SessionResult(rowcount=1)])
-    request = type("Request", (), {"cookies": {auth_routes.REFRESH_COOKIE_NAME: old_token}})()
+    request = type(
+        "Request",
+        (),
+        {
+            "cookies": {auth_routes.REFRESH_COOKIE_NAME: old_token},
+            "url": SimpleNamespace(scheme="https"),
+            "headers": {},
+        },
+    )()
     response = Response()
 
     result = asyncio.run(auth_routes.refresh_session(request, response, db))
@@ -367,7 +413,11 @@ def test_logout_clears_refresh_cookie_and_commits_revocation(monkeypatch):
     request = type(
         "Request",
         (),
-        {"cookies": {auth_routes.REFRESH_COOKIE_NAME: "refresh-token"}},
+        {
+            "cookies": {auth_routes.REFRESH_COOKIE_NAME: "refresh-token"},
+            "url": SimpleNamespace(scheme="https"),
+            "headers": {},
+        },
     )()
     db = FakeDatabase([ScalarResult()])
     response = Response()
