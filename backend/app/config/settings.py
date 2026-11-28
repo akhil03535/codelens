@@ -68,7 +68,7 @@ class Settings(BaseSettings):
     # ============================================================
     # Groq LLM
     GROQ_API_KEY: str = ""
-    GROQ_MODEL: str = "llama3-70b-8192"
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
     GROQ_API_URL: str = "https://api.groq.com/openai/v1/chat/completions"
     GROQ_TIMEOUT: int = 60
     GROQ_MAX_TOKENS: int = 4096

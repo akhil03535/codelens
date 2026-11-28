@@ -175,7 +175,7 @@ Repository
                     └─► SentenceTransformer (all-MiniLM-L6-v2, normalized)
                           └─► ChromaDB (cosine similarity, persistent)
                                 └─► Query: embed → top-7 chunks → Groq prompt
-                                      └─► llama3-70b-8192 → grounded answer
+                                      └─► openai/gpt-oss-20b → grounded answer
 ```
 
 ---
@@ -235,6 +235,7 @@ Use `backend/.env` for backend secrets and `frontend/.env` for browser-safe fron
 | Variable | Put it in | Where it comes from | What it does |
 |----------|-----------|---------------------|--------------|
 | `GROQ_API_KEY` | `backend/.env` | Groq Console > API keys | LLM requests for chat and analysis |
+| `GROQ_MODEL` | Render / `backend/.env` | Defaults to `openai/gpt-oss-20b` | Groq model used for RAG and analysis; change only to a model available to the account |
 | `DATABASE_URL` | Render / `backend/.env` | Supabase Session Pooler or your PostgreSQL host | App's async PostgreSQL connection; preserve `sslmode=require` |
 | `DATABASE_URL_SYNC` | `backend/.env` | Supabase or your PostgreSQL host | Separate sync tooling; not used by the app runtime |
 | `DATABASE_CONNECT_TIMEOUT` | Render / `backend/.env` | `10` seconds by default | Bounds connection attempts during startup and readiness checks |

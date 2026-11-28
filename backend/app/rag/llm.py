@@ -1,6 +1,8 @@
 import logging
 import time
-from typing import AsyncGenerator, Dict, List, Optional
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Dict, List, Optional
 
 import requests
 
@@ -84,6 +86,54 @@ Use clear markdown formatting with headers, code examples, and explanations.
 """
 
 
+def _groq_error_message(response: requests.Response) -> str:
+    try:
+        body = response.json()
+    except (ValueError, requests.RequestException):
+        body = {}
+
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message.strip() if isinstance(message, str) and message.strip() else "No error details provided"
+
+
+def _groq_http_error(response: requests.Response) -> str:
+    status_code = response.status_code
+    detail = _groq_error_message(response)
+    if status_code in (400, 404):
+        return (
+            f"Groq model/request configuration error (HTTP {status_code}); "
+            f"verify GROQ_MODEL and GROQ_API_URL. {detail}"
+        )
+    if status_code in (401, 403):
+        return f"Groq authentication or model access failed (HTTP {status_code}). {detail}"
+    if status_code == 429:
+        return f"Groq rate limit exceeded (HTTP 429). {detail}"
+    if status_code >= 500:
+        return f"Groq temporary API failure (HTTP {status_code}). {detail}"
+    return f"Groq request rejected (HTTP {status_code}). {detail}"
+
+
+def _should_retry_http_status(status_code: int) -> bool:
+    return status_code in (408, 429) or 500 <= status_code < 600
+
+
+def _retry_delay(attempt: int, response: Optional[requests.Response] = None) -> float:
+    if response is not None:
+        retry_after = response.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return min(max(float(retry_after), 0.0), 60.0)
+            except ValueError:
+                try:
+                    retry_at = parsedate_to_datetime(retry_after)
+                    now = datetime.now(retry_at.tzinfo or timezone.utc)
+                    return min(max((retry_at - now).total_seconds(), 0.0), 60.0)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+    return float(min(2 ** attempt, 30))
+
+
 def _call_groq(
     messages: List[Dict],
     system: str = SYSTEM_PROMPT,
@@ -120,33 +170,47 @@ def _call_groq(
                 timeout=settings.GROQ_TIMEOUT,
             )
             resp.raise_for_status()
-            data = resp.json()
-            choices = data.get("choices", [])
-            if not choices:
-                raise ValueError("Empty choices in Groq response")
-            content = choices[0].get("message", {}).get("content", "").strip()
-            if not content:
-                raise ValueError("Empty content in Groq response")
-            return content
-
-        except requests.Timeout:
-            last_error = requests.RequestException(f"Groq timeout after {settings.GROQ_TIMEOUT}s")
         except requests.HTTPError as e:
-            body = ""
+            status_code = resp.status_code
+            last_error = requests.RequestException(_groq_http_error(resp))
+            if not _should_retry_http_status(status_code):
+                raise last_error from e
+            retry_delay = _retry_delay(attempt, resp)
+        except requests.Timeout:
+            last_error = requests.RequestException(
+                f"Groq request timed out after {settings.GROQ_TIMEOUT}s"
+            )
+            retry_delay = _retry_delay(attempt)
+        except requests.ConnectionError:
+            last_error = requests.RequestException("Groq connection failed")
+            retry_delay = _retry_delay(attempt)
+        except requests.RequestException as e:
+            last_error = requests.RequestException(f"Groq request failed: {e}")
+            retry_delay = _retry_delay(attempt)
+        else:
             try:
-                body = resp.json().get("error", {}).get("message", "")
-            except Exception:
-                pass
-            last_error = requests.RequestException(f"Groq HTTP {resp.status_code}: {body or str(e)}")
-            if resp.status_code in (400, 401, 403):
-                break  # Don't retry auth errors
-        except Exception as e:
-            last_error = e
+                data = resp.json()
+            except (ValueError, requests.RequestException):
+                last_error = requests.RequestException("Groq returned an invalid JSON response")
+                retry_delay = _retry_delay(attempt)
+            else:
+                choices = data.get("choices", []) if isinstance(data, dict) else []
+                if not choices:
+                    raise ValueError("Empty choices in Groq response")
+                message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+                content = message.get("content", "").strip() if isinstance(message, dict) else ""
+                if not content:
+                    raise ValueError("Empty content in Groq response")
+                return content
 
         if attempt < max_retries - 1:
-            wait = 2 ** attempt
-            logger.warning(f"Groq attempt {attempt + 1} failed, retrying in {wait}s: {last_error}")
-            time.sleep(wait)
+            logger.warning(
+                "Groq temporary failure (attempt=%s/%s); retrying in %s seconds",
+                attempt + 1,
+                max_retries,
+                retry_delay,
+            )
+            time.sleep(retry_delay)
 
     raise last_error or RuntimeError("All Groq retries failed")
 
