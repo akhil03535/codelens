@@ -1,16 +1,22 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials
 from firebase_admin import auth as firebase_auth
+from firebase_admin import credentials
 from sqlalchemy.exc import OperationalError
 
 from app.api import auth_routes
-from app.auth.firebase_service import firebase_service
+from app.auth.firebase_service import (
+    FirebaseAuthService,
+    _normalize_private_key,
+    firebase_service,
+)
 from app.auth.jwt import (
     create_access_token,
     decode_token,
@@ -128,30 +134,91 @@ def test_firebase_verifier_rejects_expired_id_tokens(monkeypatch):
     assert "expired-firebase-token" not in error.value.detail
 
 
-def test_firebase_configuration_diagnostic_never_logs_secret_values(monkeypatch, caplog):
+@pytest.mark.parametrize(
+    ("missing_variable", "expected_variables"),
+    (
+        ("FIREBASE_PROJECT_ID", "FIREBASE_PROJECT_ID"),
+        ("FIREBASE_PRIVATE_KEY", "FIREBASE_PRIVATE_KEY"),
+        ("FIREBASE_CLIENT_EMAIL", "FIREBASE_CLIENT_EMAIL"),
+    ),
+)
+def test_firebase_missing_configuration_is_reported_without_secrets(
+    monkeypatch,
+    caplog,
+    missing_variable,
+    expected_variables,
+):
     monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
-    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", "")
-    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PRIVATE_KEY", "do-not-log-this-private-key")
-    monkeypatch.setattr(auth_routes.settings, "FIREBASE_CLIENT_EMAIL", "")
-
-    from app.auth.firebase_service import FirebaseAuthService
+    values = {
+        "FIREBASE_PROJECT_ID": "test-project",
+        "FIREBASE_PRIVATE_KEY": "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+        "FIREBASE_CLIENT_EMAIL": "firebase-adminsdk@test-project.iam.gserviceaccount.com",
+    }
+    values[missing_variable] = ""
+    for name, value in values.items():
+        monkeypatch.setattr(auth_routes.settings, name, value)
 
     service = FirebaseAuthService()
     with pytest.raises(HTTPException) as error:
         service._ensure_initialized()
 
     assert error.value.status_code == 503
-    assert "FIREBASE_PROJECT_ID,FIREBASE_CLIENT_EMAIL" in caplog.text
-    assert "do-not-log-this-private-key" not in caplog.text
+    assert expected_variables in caplog.text
+    assert "private-data" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("private_key", "expected"),
+    (
+        (
+            r"-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+        ),
+        (
+            "-----BEGIN PRIVATE KEY-----\r\nprivate-data\r\n-----END PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+        ),
+        (
+            r"-----BEGIN PRIVATE KEY-----\\nprivate-data\\n-----END PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+        ),
+    ),
+)
+def test_private_key_newline_normalization_preserves_pem(private_key, expected):
+    assert _normalize_private_key(private_key) == expected
+
+
+def test_malformed_private_key_is_rejected_without_logging_key(monkeypatch, caplog):
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", "test-project")
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PRIVATE_KEY", "sensitive-malformed-key")
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_CLIENT_EMAIL",
+        "firebase-adminsdk@test-project.iam.gserviceaccount.com",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        FirebaseAuthService()._ensure_initialized()
+
+    assert error.value.status_code == 503
+    assert "private key is malformed" in caplog.text
+    assert "sensitive-malformed-key" not in caplog.text
 
 
 def test_firebase_admin_project_mismatch_is_logged_without_project_ids(monkeypatch, caplog):
     monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
     monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", "expected-project")
-    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PRIVATE_KEY", "private-key")
-    monkeypatch.setattr(auth_routes.settings, "FIREBASE_CLIENT_EMAIL", "service@example.com")
-
-    from app.auth.firebase_service import FirebaseAuthService
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_PRIVATE_KEY",
+        "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+    )
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_CLIENT_EMAIL",
+        "firebase-adminsdk@expected-project.iam.gserviceaccount.com",
+    )
 
     service = FirebaseAuthService()
     service._app = SimpleNamespace(project_id="unexpected-project")
@@ -162,6 +229,132 @@ def test_firebase_admin_project_mismatch_is_logged_without_project_ids(monkeypat
     assert "Firebase Admin project mismatch" in caplog.text
     assert "expected-project" not in caplog.text
     assert "unexpected-project" not in caplog.text
+
+
+def test_firebase_service_account_project_must_match_configured_project(monkeypatch, caplog):
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", "expected-project")
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_PRIVATE_KEY",
+        "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+    )
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_CLIENT_EMAIL",
+        "firebase-adminsdk@other-project.iam.gserviceaccount.com",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        FirebaseAuthService()._ensure_initialized()
+
+    assert error.value.status_code == 503
+    assert "service-account project mismatch" in caplog.text
+    assert "expected-project" not in caplog.text
+    assert "other-project" not in caplog.text
+
+
+def test_firebase_admin_initializes_once_with_normalized_key_under_concurrency(monkeypatch):
+    import firebase_admin
+
+    project_id = "test-project"
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", project_id)
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_PRIVATE_KEY",
+        r"-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+    )
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_CLIENT_EMAIL",
+        f"firebase-adminsdk@{project_id}.iam.gserviceaccount.com",
+    )
+
+    app = SimpleNamespace(project_id=project_id)
+    get_app = Mock(side_effect=ValueError("default app is not initialized"))
+    certificate = Mock(return_value=object())
+    initialize_app = Mock(return_value=app)
+    monkeypatch.setattr(firebase_admin, "get_app", get_app)
+    monkeypatch.setattr(firebase_admin, "initialize_app", initialize_app)
+    monkeypatch.setattr(credentials, "Certificate", certificate)
+
+    service = FirebaseAuthService()
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(executor.map(lambda _: service._ensure_initialized(), range(16)))
+
+    assert get_app.call_count == 1
+    assert initialize_app.call_count == 1
+    assert certificate.call_args.args[0]["private_key"] == (
+        "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----"
+    )
+
+
+def test_firebase_certificate_rejection_is_logged_without_exception_detail(monkeypatch, caplog):
+    import firebase_admin
+
+    project_id = "test-project"
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", project_id)
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_PRIVATE_KEY",
+        "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+    )
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_CLIENT_EMAIL",
+        f"firebase-adminsdk@{project_id}.iam.gserviceaccount.com",
+    )
+    monkeypatch.setattr(
+        firebase_admin,
+        "get_app",
+        Mock(side_effect=ValueError("not initialized")),
+    )
+    monkeypatch.setattr(
+        credentials,
+        "Certificate",
+        Mock(side_effect=ValueError("sensitive private key parse detail")),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        FirebaseAuthService()._ensure_initialized()
+
+    assert error.value.status_code == 503
+    assert "Firebase Admin credentials were rejected" in caplog.text
+    assert "ValueError" in caplog.text
+    assert "sensitive private key parse detail" not in caplog.text
+    assert "private-data" not in caplog.text
+
+
+def test_firebase_admin_reuses_app_if_another_initializer_wins_race(monkeypatch):
+    import firebase_admin
+
+    project_id = "test-project"
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_AUTH_ENABLED", True)
+    monkeypatch.setattr(auth_routes.settings, "FIREBASE_PROJECT_ID", project_id)
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_PRIVATE_KEY",
+        "-----BEGIN PRIVATE KEY-----\nprivate-data\n-----END PRIVATE KEY-----",
+    )
+    monkeypatch.setattr(
+        auth_routes.settings,
+        "FIREBASE_CLIENT_EMAIL",
+        f"firebase-adminsdk@{project_id}.iam.gserviceaccount.com",
+    )
+
+    app = SimpleNamespace(project_id=project_id)
+    get_app = Mock(side_effect=[ValueError("not initialized"), app])
+    monkeypatch.setattr(firebase_admin, "get_app", get_app)
+    monkeypatch.setattr(credentials, "Certificate", Mock(return_value=object()))
+    initialize_app = Mock(side_effect=ValueError("default app already exists"))
+    monkeypatch.setattr(firebase_admin, "initialize_app", initialize_app)
+
+    FirebaseAuthService()._ensure_initialized()
+
+    assert get_app.call_count == 2
+    initialize_app.assert_called_once()
 
 
 def test_firebase_service_error_logs_do_not_include_token_or_exception_text(

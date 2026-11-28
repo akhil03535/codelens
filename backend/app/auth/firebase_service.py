@@ -1,4 +1,6 @@
 import logging
+import re
+import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -7,6 +9,35 @@ from fastapi import HTTPException, status
 from app.config.settings import settings
 
 logger = logging.getLogger(__name__)
+
+_FIREBASE_APP_INITIALIZATION_LOCK = threading.RLock()
+_SERVICE_ACCOUNT_EMAIL = re.compile(
+    r"^[^@\s]+@(?P<project_id>[a-z0-9][a-z0-9-]*)\.iam\.gserviceaccount\.com$",
+    re.IGNORECASE,
+)
+_PRIVATE_KEY_PEM_MARKERS = (
+    ("-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----"),
+    ("-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----"),
+)
+
+
+def _normalize_private_key(value: str) -> str:
+    normalized = re.sub(r"\\+r\\+n", "\n", value)
+    normalized = re.sub(r"\\+n", "\n", normalized)
+    normalized = normalized.replace("\r\n", "\n").replace("\r", "\n").strip()
+    lines = [line.strip() for line in normalized.splitlines() if line.strip()]
+
+    if not any(
+        len(lines) > 2
+        and lines[0] == header
+        and lines[-1] == footer
+        and lines.count(header) == 1
+        and lines.count(footer) == 1
+        for header, footer in _PRIVATE_KEY_PEM_MARKERS
+    ):
+        raise ValueError("Firebase Admin private key is not a complete PEM private key")
+
+    return normalized
 
 
 class FirebaseAuthService:
@@ -27,7 +58,7 @@ class FirebaseAuthService:
                 ("FIREBASE_PRIVATE_KEY", settings.FIREBASE_PRIVATE_KEY),
                 ("FIREBASE_CLIENT_EMAIL", settings.FIREBASE_CLIENT_EMAIL),
             )
-            if not value
+            if not value.strip()
         ]
         if missing_variables:
             logger.error(
@@ -39,37 +70,82 @@ class FirebaseAuthService:
                 detail="Google sign-in is not configured",
             )
 
+        project_id = settings.FIREBASE_PROJECT_ID.strip()
+        client_email = settings.FIREBASE_CLIENT_EMAIL.strip()
+        service_account_match = _SERVICE_ACCOUNT_EMAIL.fullmatch(client_email)
+        if not service_account_match:
+            logger.error("Firebase Admin client email has an invalid service-account format")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google sign-in is not configured correctly",
+            )
+        if service_account_match.group("project_id").lower() != project_id.lower():
+            logger.error(
+                "Firebase Admin service-account project mismatch "
+                "(configured_project_matches=false)"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google sign-in is not configured correctly",
+            )
+
+        try:
+            private_key = _normalize_private_key(settings.FIREBASE_PRIVATE_KEY)
+        except ValueError:
+            logger.error("Firebase Admin private key is malformed (format=invalid_pem)")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google sign-in is not configured correctly",
+            )
+
         try:
             import firebase_admin
             from firebase_admin import credentials
 
-            if self._app is None:
-                if firebase_admin._apps:
-                    self._app = firebase_admin.get_app()
-                else:
-                    credential = credentials.Certificate({
-                        "type": "service_account",
-                        "project_id": settings.FIREBASE_PROJECT_ID,
-                        "private_key": settings.FIREBASE_PRIVATE_KEY.replace("\\n", "\n"),
-                        "client_email": settings.FIREBASE_CLIENT_EMAIL,
-                        "token_uri": "https://oauth2.googleapis.com/token",
-                    })
-                    self._app = firebase_admin.initialize_app(
-                        credential,
-                        options={"projectId": settings.FIREBASE_PROJECT_ID},
-                    )
+            with _FIREBASE_APP_INITIALIZATION_LOCK:
+                if self._app is None:
+                    try:
+                        self._app = firebase_admin.get_app()
+                    except ValueError:
+                        credential_info = {
+                            "type": "service_account",
+                            "project_id": project_id,
+                            "private_key": private_key,
+                            "client_email": client_email,
+                            "token_uri": "https://oauth2.googleapis.com/token",
+                        }
+                        try:
+                            credential = credentials.Certificate(credential_info)
+                        except (KeyError, TypeError, ValueError) as exc:
+                            logger.error(
+                                "Firebase Admin credentials were rejected (error_type=%s)",
+                                type(exc).__name__,
+                            )
+                            raise HTTPException(
+                                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                                detail="Google sign-in is not configured correctly",
+                            ) from exc
 
-            if self._app.project_id != settings.FIREBASE_PROJECT_ID:
-                logger.error("Firebase Admin project mismatch (configured_project_matches=false)")
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Google sign-in is not configured correctly",
-                )
+                        try:
+                            self._app = firebase_admin.initialize_app(
+                                credential,
+                                options={"projectId": project_id},
+                            )
+                        except ValueError:
+                            # Another initializer may have registered the default app first.
+                            self._app = firebase_admin.get_app()
+
+                if self._app.project_id != project_id:
+                    logger.error("Firebase Admin project mismatch (configured_project_matches=false)")
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Google sign-in is not configured correctly",
+                    )
         except HTTPException:
             raise
         except Exception as exc:
             logger.error(
-                "Firebase Admin initialization failed (error_type=%s)",
+                "Firebase Admin initialization failed (stage=app_setup, error_type=%s)",
                 type(exc).__name__,
             )
             raise HTTPException(

@@ -282,6 +282,7 @@ The login and signup pages support email/password and Firebase Google Sign-In. T
 3. Configure the backend environment on Render:
    - `FIREBASE_AUTH_ENABLED=true`
    - `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, and `FIREBASE_PRIVATE_KEY` from the Firebase service-account credentials
+   - Keep the service-account email's project and the private key from the same Firebase project; the private key may use PEM newlines or literal `\n` separators
    - `JWT_SECRET` and `DATABASE_URL` as usual
    - `CORS_ORIGINS` as a comma-separated list containing the exact frontend origins, including `https://codelens-v1cn.vercel.app`; keep `CORS_ALLOW_CREDENTIALS=true`
    - `ENVIRONMENT=production` to enable Secure, cross-site refresh cookies
